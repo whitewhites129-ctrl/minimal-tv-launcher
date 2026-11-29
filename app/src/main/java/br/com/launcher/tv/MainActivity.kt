@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.os.Handler
@@ -73,6 +74,7 @@ class MainActivity : Activity() {
     private var notificationCount: TextView? = null
     private var weatherPage: View? = null
     private val idleHandler = Handler(Looper.getMainLooper())
+    private var stayAwakeLock: PowerManager.WakeLock? = null
     private var saverView: View? = null
     private var saverClock: TextView? = null
     private var saverDate: TextView? = null
@@ -91,10 +93,7 @@ class MainActivity : Activity() {
         logSessionEvent(sessionStateMachine.accept(LauncherSessionEvent.Created(now)))
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        // Keep the TV awake while Launcher Lite is the visible HOME surface.
-        // The in-app clock screensaver remains active; this prevents Android
-        // from powering the display down behind it due to the idle timeout.
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Screen-awake behavior is applied in onResume according to the user's setting.
         apps.addAll(findApps())
         restoreOrder()
         createHome()
@@ -127,6 +126,7 @@ class MainActivity : Activity() {
         val lifecycle = lifecycleCoordinator.onResumed(now)
         logSessionEvent(sessionStateMachine.accept(LauncherSessionEvent.Resumed(now)))
         Log.d(lifecycleLogTag, "resumed; pauseGapMs=${lifecycle.lastResumeGapMs}, count=${lifecycle.resumeCount}")
+        applyStayAwakeMode()
         LauncherNotificationListener.instance?.refreshFromSystem()
         if (::channelRowContainer.isInitialized) renderChannels()
         if (prefs.getBoolean("setup_wizard_pending", false) ||
@@ -146,6 +146,7 @@ class MainActivity : Activity() {
         val now = SystemClock.elapsedRealtime()
         lifecycleCoordinator.onPaused(now)
         logSessionEvent(sessionStateMachine.accept(LauncherSessionEvent.Paused(now)))
+        releaseStayAwakeLock()
         super.onPause()
     }
 
@@ -160,6 +161,7 @@ class MainActivity : Activity() {
         val now = SystemClock.elapsedRealtime()
         lifecycleCoordinator.onDestroyed(now)
         logSessionEvent(sessionStateMachine.accept(LauncherSessionEvent.Destroyed(now)))
+        releaseStayAwakeLock()
         super.onDestroy()
     }
 
@@ -720,6 +722,8 @@ class MainActivity : Activity() {
                         listOf("1 min" to 1, "3 min" to 3, "5 min" to 5, "10 min" to 10, "15 min" to 15, "30 min" to 30), 5)
                     addSettingsChoices(saverCard, "Mostrar clima no descanso de tela", "screensaver_show_weather",
                         listOf("Não" to 0, "Sim" to 1), 0)
+                    addSettingsChoices(saverCard, "Manter TV ligada (evitar standby)", "keep_tv_awake",
+                        listOf("Desativado" to 0, "Ativado" to 1), 1) { applyStayAwakeMode() }
                     content.addView(saverCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
                     val system = TextView(this).apply {
                         text = "Configurações do sistema"; textSize = 13f
@@ -2684,6 +2688,35 @@ class MainActivity : Activity() {
             if (organizing && event.keyCode == KeyEvent.KEYCODE_MENU) { saveOrder(); return true }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun applyStayAwakeMode() {
+        val enabled = prefs.getInt("keep_tv_awake", 1) == 1
+        if (enabled) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val lock = stayAwakeLock
+            if (lock == null || !lock.isHeld) {
+                val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+                @Suppress("DEPRECATION")
+                stayAwakeLock = powerManager.newWakeLock(
+                    PowerManager.SCREEN_DIM_WAKE_LOCK,
+                    "$packageName:LauncherLiteStayAwake"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            releaseStayAwakeLock()
+        }
+    }
+
+    private fun releaseStayAwakeLock() {
+        stayAwakeLock?.let { lock ->
+            if (lock.isHeld) lock.release()
+        }
+        stayAwakeLock = null
     }
 
     private fun resetIdleTimer() {
