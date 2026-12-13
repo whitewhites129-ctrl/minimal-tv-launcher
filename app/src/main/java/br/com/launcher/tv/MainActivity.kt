@@ -575,6 +575,10 @@ class MainActivity : Activity() {
             return
         }
 
+        if (!prefs.contains("original_screen_off_timeout")) {
+            Toast.makeText(this, "Ainda não existe um tempo limite anterior salvo.", Toast.LENGTH_LONG).show()
+            return
+        }
         val previous = prefs.getInt("original_screen_off_timeout", 60000)
         val restored = Settings.System.putInt(
             contentResolver,
