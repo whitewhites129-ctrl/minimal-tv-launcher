@@ -3,6 +3,7 @@ package br.com.launcher.tv
 import android.accessibilityservice.AccessibilityService
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -21,10 +22,14 @@ class LauncherAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         val role = HomeRoleController(this).snapshot()
         Log.i(TAG, "HOME router connected; HOME state=${role.state}")
+        enforceScreenTimeout()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+
+        // Reapply the system timeout while any other app is in the foreground.
+        enforceScreenTimeout()
 
         val packageName = event.packageName?.toString() ?: return
         if (packageName == "com.android.systemui" ||
@@ -32,6 +37,32 @@ class LauncherAccessibilityService : AccessibilityService() {
             packageName == "com.google.android.tvlauncher"
         ) {
             Log.d(TAG, "Observed window transition: $packageName")
+        }
+    }
+
+    private fun enforceScreenTimeout() {
+        val prefs = getSharedPreferences("launcher_v2", MODE_PRIVATE)
+        if (!prefs.getBoolean("keep_screen_awake", false)) return
+        if (!Settings.System.canWrite(this)) return
+
+        try {
+            val current = Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_OFF_TIMEOUT
+            )
+            if (current != Int.MAX_VALUE) {
+                if (!prefs.contains("original_screen_off_timeout")) {
+                    prefs.edit().putInt("original_screen_off_timeout", current).apply()
+                }
+                val updated = Settings.System.putInt(
+                    contentResolver,
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    Int.MAX_VALUE
+                )
+                Log.i(TAG, "Automatic screen timeout protection applied; success=$updated")
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Unable to update the system screen timeout", error)
         }
     }
 

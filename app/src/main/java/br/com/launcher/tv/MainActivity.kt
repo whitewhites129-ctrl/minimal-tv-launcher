@@ -126,6 +126,7 @@ class MainActivity : Activity() {
         logSessionEvent(sessionStateMachine.accept(LauncherSessionEvent.Resumed(now)))
         Log.d(lifecycleLogTag, "resumed; pauseGapMs=${lifecycle.lastResumeGapMs}, count=${lifecycle.resumeCount}")
         LauncherNotificationListener.instance?.refreshFromSystem()
+        applyScreenTimeoutIfEnabled()
         if (::channelRowContainer.isInitialized) renderChannels()
         if (prefs.getBoolean("setup_wizard_pending", false) || !prefs.getBoolean("setup_wizard_finished", false)) {
             window.decorView.postDelayed({ showSetupWizard() }, 350)
@@ -473,7 +474,15 @@ class MainActivity : Activity() {
 
     private fun showLauncherSettingsDialog() {
         AlertDialog.Builder(this).setTitle("Configurações")
-            .setItems(arrayOf("Assistente de configuração", "Definir Launcher Lite como tela inicial", "Ativar acessibilidade (opcional)", "Acesso às notificações", "Configurações do Android")) { _, which ->
+            .setItems(arrayOf(
+                "Assistente de configuração",
+                "Definir Launcher Lite como tela inicial",
+                "Ativar acessibilidade (opcional)",
+                "Acesso às notificações",
+                "Impedir desligamento automático (todos os apps)",
+                "Restaurar tempo limite anterior",
+                "Configurações do Android"
+            )) { _, which ->
                 when (which) {
                     0 -> {
                         prefs.edit().putInt("setup_wizard_step", 0)
@@ -487,9 +496,97 @@ class MainActivity : Activity() {
                         prefs.edit().putBoolean("setup_wizard_pending", true).apply()
                         openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     }
-                    4 -> openIntent(Intent(Settings.ACTION_SETTINGS))
+                    4 -> enableNeverSleep()
+                    5 -> restorePreviousScreenTimeout()
+                    6 -> openIntent(Intent(Settings.ACTION_SETTINGS))
                 }
             }.setNegativeButton("Fechar", null).show()
+    }
+
+    private fun enableNeverSleep() {
+        prefs.edit().putBoolean("keep_screen_awake", true).apply()
+
+        if (!Settings.System.canWrite(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Permitir que a TV não desligue sozinha")
+                .setMessage(
+                    "Para impedir que a tela desligue por inatividade também dentro de outros aplicativos, " +
+                    "o Android precisa permitir que o Launcher Lite altere o tempo limite da tela. " +
+                    "Na próxima tela, habilite a permissão para modificar configurações do sistema."
+                )
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Abrir permissão") { _, _ ->
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (_: Exception) {
+                        openIntent(Intent(Settings.ACTION_SETTINGS))
+                    }
+                }
+                .show()
+            return
+        }
+
+        applyScreenTimeoutIfEnabled()
+        Toast.makeText(
+            this,
+            "Proteção ativada: o tempo limite automático da tela foi desativado.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun applyScreenTimeoutIfEnabled() {
+        if (!prefs.getBoolean("keep_screen_awake", false)) return
+        if (!Settings.System.canWrite(this)) return
+
+        try {
+            val current = Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_OFF_TIMEOUT
+            )
+            if (current != Int.MAX_VALUE) {
+                if (!prefs.contains("original_screen_off_timeout")) {
+                    prefs.edit().putInt("original_screen_off_timeout", current).apply()
+                }
+                Settings.System.putInt(
+                    contentResolver,
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    Int.MAX_VALUE
+                )
+            }
+        } catch (error: Exception) {
+            Log.e("LauncherLite.Power", "Unable to apply automatic sleep protection", error)
+            Toast.makeText(this, "A TV não permitiu alterar o tempo limite da tela.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun restorePreviousScreenTimeout() {
+        prefs.edit().putBoolean("keep_screen_awake", false).apply()
+        if (!Settings.System.canWrite(this)) {
+            Toast.makeText(
+                this,
+                "Permita modificar configurações do sistema para restaurar o tempo anterior.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val previous = prefs.getInt("original_screen_off_timeout", 60000)
+        val restored = Settings.System.putInt(
+            contentResolver,
+            Settings.System.SCREEN_OFF_TIMEOUT,
+            previous
+        )
+        prefs.edit().remove("original_screen_off_timeout").apply()
+        Toast.makeText(
+            this,
+            if (restored) "Tempo limite anterior restaurado." else "Não foi possível restaurar o tempo limite.",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun isHomeRoleHeld(): Boolean =
